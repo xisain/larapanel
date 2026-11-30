@@ -1,0 +1,13 @@
+bin/
+web/node_modules/
+web/dist/
+*.db
+*.db-wal
+*.db-shm
+.env1~ bin/
+web/node_modules/
+web/dist/
+*.db
+*.db-wal
+*.db-shm
+.env

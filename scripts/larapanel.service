@@ -1,0 +1,19 @@
+[Unit]
+Description=LaraPanel — Lightweight Laravel VPS Control Plane
+After=network-online.target postgresql.service redis-server.service caddy.service php8.3-fpm.service supervisor.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+EnvironmentFile=/etc/larapanel/env
+ExecStart=/usr/local/bin/larapanel serve
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+MemoryHigh=1536M
+MemoryMax=2G
+
+[Install]
+WantedBy=multi-user.target
