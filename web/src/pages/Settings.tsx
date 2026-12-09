@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
-import { Cpu, Download, RefreshCw, ShieldCheck } from 'lucide-react'
-import { apiFetch, type AuditLog, type PHPVersionInfo } from '../lib/api'
+import { Copy, Cpu, Download, KeyRound, Plus, RefreshCw, ShieldCheck, Smartphone, Trash2 } from 'lucide-react'
+import { apiFetch, type APIToken, type AuditLog, type PHPVersionInfo } from '../lib/api'
 
 export const Settings: React.FC = () => {
   const [team, setTeam] = useState('')
@@ -9,12 +9,16 @@ export const Settings: React.FC = () => {
   const [caddyAdmin, setCaddyAdmin] = useState('')
   const [phpVersions, setPhpVersions] = useState<PHPVersionInfo[]>([])
   const [phpBusy, setPhpBusy] = useState('')
+  const [tokens, setTokens] = useState<APIToken[]>([])
+  const [tokenName, setTokenName] = useState('')
+  const [tokenScope, setTokenScope] = useState<'read' | 'full'>('read')
+  const [newPlainToken, setNewPlainToken] = useState('')
   const [logs, setLogs] = useState<AuditLog[]>([])
   const [msg, setMsg] = useState('')
   const [err, setErr] = useState('')
 
   const load = async () => {
-    const [sRes, aRes, pRes] = await Promise.all([
+    const [sRes, aRes, pRes, tRes] = await Promise.all([
       apiFetch<{
         settings: {
           cf_access_team: string
@@ -25,6 +29,7 @@ export const Settings: React.FC = () => {
       }>('/api/settings'),
       apiFetch<{ logs: AuditLog[] }>('/api/audit-logs'),
       apiFetch<{ versions: PHPVersionInfo[] }>('/api/php/versions'),
+      apiFetch<{ tokens: APIToken[] }>('/api/tokens'),
     ])
     setTeam(sRes.settings.cf_access_team)
     setAud(sRes.settings.cf_access_aud)
@@ -32,6 +37,7 @@ export const Settings: React.FC = () => {
     setCaddyAdmin(sRes.settings.caddy_admin)
     setLogs(aRes.logs)
     setPhpVersions(pRes.versions)
+    setTokens(tRes.tokens)
   }
 
   useEffect(() => {
@@ -98,67 +104,194 @@ export const Settings: React.FC = () => {
     }
   }
 
+  const handleCreateToken = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setErr('')
+    setMsg('')
+    setNewPlainToken('')
+    try {
+      const res = await apiFetch<{ token: APIToken; plain_token: string }>('/api/tokens', {
+        method: 'POST',
+        body: JSON.stringify({ name: tokenName, scope: tokenScope }),
+      })
+      setNewPlainToken(res.plain_token)
+      setTokenName('')
+      setMsg(`Created API token "${res.token.name}" (${res.token.scope}). Copy it now — it will not be shown again.`)
+      await load()
+    } catch (e: unknown) {
+      setErr(e instanceof Error ? e.message : 'Failed to create token')
+    }
+  }
+
+  const handleRevokeToken = async (tok: APIToken) => {
+    if (!window.confirm(`Revoke API token "${tok.name}" (${tok.token_prefix}...)?`)) return
+    setErr('')
+    try {
+      await apiFetch(`/api/tokens/${tok.id}`, { method: 'DELETE' })
+      setMsg(`Revoked API token "${tok.name}".`)
+      await load()
+    } catch (e: unknown) {
+      setErr(e instanceof Error ? e.message : 'Failed to revoke token')
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold text-white">Panel Settings & Audit Log</h1>
-          <p className="text-xs text-slate-400">
+          <h1 className="text-2xl font-extrabold tracking-tight text-black">Panel Settings & Audit Log</h1>
+          <p className="text-xs text-neutral-600">
             Listen: <span className="font-mono">{listenAddr}</span> · Caddy Admin:{' '}
             <span className="font-mono">{caddyAdmin}</span>
           </p>
         </div>
         <button
           onClick={handleSyncCaddy}
-          className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-200 hover:text-white"
+          className="inline-flex items-center gap-2 nb-btn bg-white px-3.5 py-2 text-xs text-black hover:bg-[#FFE135]"
         >
           <RefreshCw className="h-3.5 w-3.5" /> Re-sync Caddy Config
         </button>
       </div>
 
       {err && (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-300">
+        <div className="rounded-lg border-2 border-black bg-[#FF6B6B] px-4 py-2.5 text-xs font-bold text-black shadow-[3px_3px_0px_0px_#000]">
           {err}
         </div>
       )}
       {msg && (
-        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300">
+        <div className="rounded-lg border-2 border-black bg-[#7BF1A8] px-4 py-2.5 text-xs font-bold text-black shadow-[3px_3px_0px_0px_#000]">
           {msg}
         </div>
       )}
 
+      {/* Mobile & API Tokens (Flutter) */}
+      <div className="nb-card p-5 space-y-4">
+        <div className="flex items-center gap-2 text-sm font-extrabold text-black">
+          <Smartphone className="h-4 w-4 text-blue-700 font-bold" />
+          Mobile & API Tokens (Flutter Android / REST / WebSocket)
+        </div>
+        <p className="text-xs text-neutral-600">
+          Send <code className="text-black font-semibold">Authorization: Bearer lp_...</code> to{' '}
+          <code className="text-blue-800 font-bold">GET /api/mobile/overview</code>,{' '}
+          <code className="text-blue-800 font-bold">WSS /api/ws/monitor</code>, or{' '}
+          <code className="text-blue-800 font-bold">GET /api/sites/&#123;id&#125;/logs/entries</code>. If behind Cloudflare Access, also include{' '}
+          <code className="text-black font-semibold">CF-Access-Client-Id</code> &amp;{' '}
+          <code className="text-black font-semibold">CF-Access-Client-Secret</code>.
+        </p>
+
+        {newPlainToken && (
+          <div className="rounded-lg border-2 border-black bg-[#FFE135] shadow-[3px_3px_0px_0px_#000] p-3 space-y-2">
+            <div className="flex items-center justify-between text-xs text-black font-bold">
+              <span className="font-semibold">New Bearer Token (shown once):</span>
+              <button
+                type="button"
+                onClick={() => navigator.clipboard.writeText(newPlainToken)}
+                className="inline-flex items-center gap-1 text-black font-bold hover:text-black"
+              >
+                <Copy className="h-3.5 w-3.5" /> Copy Token
+              </button>
+            </div>
+            <div className="break-all rounded bg-[#111111] px-3 py-2 font-mono text-xs text-[#7BF1A8] border-2 border-black">
+              {newPlainToken}
+            </div>
+          </div>
+        )}
+
+        <form onSubmit={handleCreateToken} className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+          <input
+            required
+            value={tokenName}
+            onChange={(e) => setTokenName(e.target.value)}
+            placeholder="Device name (e.g. Pixel Android)"
+            className="sm:col-span-2 nb-input px-3 py-2 text-xs font-medium"
+          />
+          <select
+            value={tokenScope}
+            onChange={(e) => setTokenScope(e.target.value as 'read' | 'full')}
+            className="nb-input px-3 py-2 text-xs font-medium"
+          >
+            <option value="read">Read-only (Monitoring)</option>
+            <option value="full">Full Access (Deploy / Control)</option>
+          </select>
+          <button
+            type="submit"
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg nb-btn bg-[#7DD3FC] px-3 py-2 text-xs text-black hover:bg-[#38bdf8]"
+          >
+            <Plus className="h-3.5 w-3.5" /> Generate Token
+          </button>
+        </form>
+
+        <div className="divide-y-2 divide-black/15 rounded-lg border-2 border-black bg-[#FAF7F0]">
+          {tokens.length === 0 ? (
+            <div className="p-4 text-center text-xs text-neutral-500">No API tokens created yet.</div>
+          ) : (
+            tokens.map((t) => (
+              <div key={t.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs">
+                <div className="flex items-center gap-2.5">
+                  <KeyRound className="h-3.5 w-3.5 text-neutral-600" />
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-black">{t.name}</span>
+                      <span className="font-mono text-[11px] text-neutral-600">{t.token_prefix}…</span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${
+                          t.scope === 'read'
+                            ? 'border-2 border-black bg-[#7BF1A8] text-black font-bold'
+                            : 'border-2 border-black bg-[#FFE135] text-black font-bold'
+                        }`}
+                      >
+                        {t.scope}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-neutral-500">
+                      Last used: {t.last_used_at ? new Date(t.last_used_at).toLocaleString() : 'never'}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  onClick={() => handleRevokeToken(t)}
+                  className="inline-flex items-center gap-1 nb-btn bg-white px-2.5 py-1 text-black hover:bg-[#FFE135]"
+                >
+                  <Trash2 className="h-3 w-3" /> Revoke
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+
       {/* Multi-PHP Runtimes Manager */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-5 space-y-4">
-        <div className="flex items-center gap-2 text-sm font-semibold text-white">
-          <Cpu className="h-4 w-4 text-indigo-400" />
+      <div className="nb-card p-5 space-y-4">
+        <div className="flex items-center gap-2 text-sm font-extrabold text-black">
+          <Cpu className="h-4 w-4 text-indigo-700 font-bold" />
           PHP Runtimes (8.3 – 8.5)
         </div>
-        <p className="text-xs text-slate-400">
+        <p className="text-xs text-neutral-600">
           Install and manage multiple PHP-FPM versions side-by-side via Ondrej PPA. Idle sites use{' '}
-          <code className="text-slate-200">pm = ondemand</code> (~0 MB RAM when idle).
+          <code className="text-black font-semibold">pm = ondemand</code> (~0 MB RAM when idle).
         </p>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           {phpVersions.map((pv) => (
             <div
               key={pv.version}
-              className="flex flex-col justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/70 p-4"
+              className="flex flex-col justify-between gap-3 nb-card-sm bg-[#F6F2E9] p-4"
             >
               <div>
                 <div className="flex items-center justify-between">
-                  <span className="font-mono text-sm font-semibold text-white">PHP {pv.version}</span>
+                  <span className="font-mono text-sm font-extrabold text-black">PHP {pv.version}</span>
                   <span
                     className={`rounded-full px-2 py-0.5 text-[10px] font-medium uppercase ${
                       pv.fpm_active
-                        ? 'bg-emerald-500/15 text-emerald-300'
+                        ? 'border-2 border-black bg-[#7BF1A8] text-black font-bold'
                         : pv.installed
-                        ? 'bg-amber-500/15 text-amber-300'
-                        : 'bg-slate-800 text-slate-400'
+                        ? 'border-2 border-black bg-[#FFE135] text-black font-bold'
+                        : 'border-2 border-black bg-neutral-200 text-black font-bold'
                     }`}
                   >
                     {pv.installed ? pv.fpm_state : 'not installed'}
                   </span>
                 </div>
-                <div className="mt-2 space-y-0.5 text-xs text-slate-400">
+                <div className="mt-2 space-y-0.5 text-xs text-neutral-600">
                   <div>CLI: {pv.cli_version || '—'}</div>
                   <div>Active Sites: {pv.sites_count}</div>
                 </div>
@@ -169,7 +302,7 @@ export const Settings: React.FC = () => {
                   <button
                     onClick={() => handleRestartPHP(pv.version)}
                     disabled={!!phpBusy}
-                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:text-white disabled:opacity-50"
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 nb-btn bg-white px-3 py-1.5 text-xs text-black hover:bg-[#FFE135] text-black font-semibold hover:text-black disabled:opacity-50"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
                     {phpBusy === `restart-${pv.version}` ? 'Restarting...' : 'Restart FPM'}
@@ -178,7 +311,7 @@ export const Settings: React.FC = () => {
                   <button
                     onClick={() => handleInstallPHP(pv.version)}
                     disabled={!!phpBusy}
-                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg nb-btn bg-[#C4B5FD] px-3 py-1.5 text-xs text-black hover:bg-[#a78bfa] disabled:opacity-50"
                   >
                     <Download className="h-3.5 w-3.5" />
                     {phpBusy === `install-${pv.version}` ? 'Installing...' : `Install PHP ${pv.version}`}
@@ -192,63 +325,63 @@ export const Settings: React.FC = () => {
 
       <form
         onSubmit={handleSave}
-        className="rounded-xl border border-slate-800 bg-slate-900/50 p-5 space-y-4"
+        className="nb-card p-5 space-y-4"
       >
-        <div className="flex items-center gap-2 text-sm font-semibold text-white">
-          <ShieldCheck className="h-4 w-4 text-emerald-400" />
+        <div className="flex items-center gap-2 text-sm font-extrabold text-black">
+          <ShieldCheck className="h-4 w-4 text-emerald-700 font-bold" />
           Cloudflare Zero Trust Access JWT Verification (Optional SSO)
         </div>
-        <p className="text-xs text-slate-400">
-          When configured, LaraPanel verifies the <code className="text-slate-200">Cf-Access-Jwt-Assertion</code>{' '}
+        <p className="text-xs text-neutral-600">
+          When configured, LaraPanel verifies the <code className="text-black font-semibold">Cf-Access-Jwt-Assertion</code>{' '}
           header against your Cloudflare team JWKS and signs in matching admin emails automatically.
         </p>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
-            <label className="block text-xs font-medium text-slate-300">Team Domain Subdomain</label>
+            <label className="block text-xs font-medium text-neutral-800">Team Domain Subdomain</label>
             <input
               value={team}
               onChange={(e) => setTeam(e.target.value)}
               placeholder="myteam (for myteam.cloudflareaccess.com)"
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+              className="mt-1 w-full nb-input px-3 py-2 text-xs font-medium"
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-300">Application Audience (AUD) Tag</label>
+            <label className="block text-xs font-medium text-neutral-800">Application Audience (AUD) Tag</label>
             <input
               value={aud}
               onChange={(e) => setAud(e.target.value)}
               placeholder="64-char hex AUD tag from Cloudflare Access"
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white"
+              className="mt-1 w-full nb-input px-3 py-2 font-mono text-xs font-medium"
             />
           </div>
         </div>
         <div className="flex justify-end">
           <button
             type="submit"
-            className="rounded-lg bg-rose-600 px-4 py-2 text-xs font-medium text-white hover:bg-rose-500"
+            className="rounded-lg nb-btn bg-[#FF6B6B] px-4 py-2 text-xs text-black hover:bg-[#ff5252]"
           >
             Save CF Access Settings
           </button>
         </div>
       </form>
 
-      <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/50">
-        <div className="border-b border-slate-800 px-4 py-3 text-xs font-semibold uppercase tracking-wider text-slate-400">
+      <div className="overflow-hidden nb-card">
+        <div className="border-b-2 border-black px-4 py-3 text-xs font-semibold uppercase tracking-wider text-neutral-600">
           Recent Audit Events ({logs.length})
         </div>
-        <div className="divide-y divide-slate-800/80 max-h-96 overflow-y-auto">
+        <div className="divide-y-2 divide-black/15 max-h-96 overflow-y-auto">
           {logs.map((l) => (
             <div key={l.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs">
               <div className="flex items-center gap-2">
-                <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-sky-300">
+                <span className="rounded border border-black bg-[#F6F2E9] px-1.5 py-0.5 text-black font-bold font-mono text-[11px] text-blue-800 font-bold">
                   {l.action}
                 </span>
-                <span className="text-slate-300">
+                <span className="text-neutral-800">
                   {l.target_type} {l.target_id}
                 </span>
-                {l.user_email && <span className="text-slate-500">by {l.user_email}</span>}
+                {l.user_email && <span className="text-neutral-500">by {l.user_email}</span>}
               </div>
-              <span className="font-mono text-[11px] text-slate-500">{l.created_at}</span>
+              <span className="font-mono text-[11px] text-neutral-500">{l.created_at}</span>
             </div>
           ))}
         </div>

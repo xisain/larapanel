@@ -14,6 +14,7 @@ type Config struct {
 	MasterKeyPath    string
 	SitesDir         string
 	LogsDir          string
+	BackupsDir       string
 	CaddyAdminURL    string
 	CaddyConfigPath  string
 	PHPBaseDir       string
@@ -39,6 +40,7 @@ func Load() *Config {
 		MasterKeyPath:   envStr("LARAPANEL_MASTER_KEY", "/etc/larapanel/master.key"),
 		SitesDir:        envStr("LARAPANEL_SITES_DIR", "/var/www/sites"),
 		LogsDir:         envStr("LARAPANEL_LOGS_DIR", filepath.Join(dataDir, "logs")),
+		BackupsDir:      envStr("LARAPANEL_BACKUPS_DIR", filepath.Join(dataDir, "backups")),
 		CaddyAdminURL:   strings.TrimRight(envStr("LARAPANEL_CADDY_ADMIN", "http://127.0.0.1:2019"), "/"),
 		CaddyConfigPath: envStr("LARAPANEL_CADDY_CONFIG", "/etc/caddy/caddy.json"),
 		PHPBaseDir:      envStr("LARAPANEL_PHP_BASE_DIR", "/etc/php"),

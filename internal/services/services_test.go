@@ -1,10 +1,12 @@
 package services
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 
 	"larapanel/internal/model"
+	"larapanel/internal/sysuser"
 )
 
 func TestUpsertKeysPreservesCommentsAndOrder(t *testing.T) {
@@ -71,6 +73,16 @@ func TestRenderSupervisorAndCron(t *testing.T) {
 		t.Fatalf("unexpected supervisor config:\n%s", cfg)
 	}
 
+	nwCfg, err := sup.RenderNightwatchConfig("myapp", "8.4", 2408)
+	if err != nil {
+		t.Fatalf("RenderNightwatchConfig: %v", err)
+	}
+	if !strings.Contains(nwCfg, "[program:larapanel-nightwatch-myapp]") ||
+		!strings.Contains(nwCfg, "/usr/bin/php8.4 /var/www/sites/myapp/current/artisan nightwatch:agent") ||
+		!strings.Contains(nwCfg, `NIGHTWATCH_INGEST_URI="127.0.0.1:2408"`) {
+		t.Fatalf("unexpected nightwatch config:\n%s", nwCfg)
+	}
+
 	cron := NewCronService(nil, "/tmp/cron", "/var/www/sites", nil)
 	cronOut, err := cron.Render([]CronEntry{{Slug: "myapp", PHPVersion: "8.5"}})
 	if err != nil {
@@ -89,5 +101,105 @@ func TestPGIdentifierValidation(t *testing.T) {
 		if err := model.ValidatePGIdentifier(bad); err == nil {
 			t.Fatalf("expected error for %q", bad)
 		}
+	}
+}
+
+func TestParseArtisanCommand(t *testing.T) {
+	args, err := ParseArtisanCommand(`php artisan db:seed --class="Database\\Seeders\\UserSeeder" --force`)
+	if err != nil {
+		t.Fatalf("ParseArtisanCommand valid failed: %v", err)
+	}
+	want := []string{"db:seed", `--class=Database\Seeders\UserSeeder`, "--force", "--no-interaction"}
+	if len(args) != len(want) {
+		t.Fatalf("got %v, want %v", args, want)
+	}
+	for i := range want {
+		if args[i] != want[i] {
+			t.Fatalf("arg[%d]=%q, want %q", i, args[i], want[i])
+		}
+	}
+
+	args2, err := ParseArtisanCommand("migrate:status -n")
+	if err != nil || len(args2) != 2 || args2[0] != "migrate:status" || args2[1] != "-n" {
+		t.Fatalf("unexpected args2: %v err=%v", args2, err)
+	}
+
+	rejected := []string{
+		"",
+		"php -r \"system('id');\"",
+		"php --version",
+		"db:seed; cat /etc/passwd",
+		"route:list | grep admin",
+		"about && id",
+		"db:seed > /tmp/out",
+		"tinker",
+		"queue:work",
+		"serve",
+		"db:seed --class=\"unclosed",
+	}
+	for _, bad := range rejected {
+		if got, err := ParseArtisanCommand(bad); err == nil {
+			t.Fatalf("expected rejection for %q, got %v", bad, got)
+		}
+	}
+}
+
+func TestParseLaravelLog(t *testing.T) {
+	sample := `[2026-12-07 09:00:01] production.INFO: App booted {"env":"prod"}
+[2026-12-07 09:05:12] production.ERROR: SQLSTATE[42P01]: Undefined table {"exception":"[object] (PDOException(code: 42P01): Undefined table at /var/www/sites/demo/releases/20261207-abc/app/Http/Controllers/UserController.php:42)
+[stacktrace]
+#0 /var/www/sites/demo/releases/20261207-abc/vendor/laravel/framework/src/Illuminate/Database/Connection.php(410): PDO->prepare()
+"}
+`
+	entries, counts := ParseLaravelLog(sample, "ERRORS", "", 50)
+	if counts["INFO"] != 1 || counts["ERROR"] != 1 {
+		t.Fatalf("unexpected counts: %+v", counts)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("expected 1 error entry, got %d", len(entries))
+	}
+	e := entries[0]
+	if e.Level != "ERROR" || e.File != "app/Http/Controllers/UserController.php" || e.Line != 42 {
+		t.Fatalf("unexpected parsed error entry: %+v", e)
+	}
+	if !strings.Contains(e.StackTrace, "[stacktrace]") {
+		t.Fatalf("expected stacktrace to be preserved, got %q", e.StackTrace)
+	}
+}
+
+func TestStorageServicePathJail(t *testing.T) {
+	mgr := sysuser.NewManager(t.TempDir(), true)
+	svc := NewStorageService(mgr)
+
+	// Path traversal attempts must be rejected
+	for _, bad := range []string{"../.env", "../../ssh/id_ed25519", "app/../../.env"} {
+		if _, _, err := svc.ResolveSafePath("demo", bad); err == nil {
+			t.Fatalf("expected path traversal rejection for %q", bad)
+		}
+	}
+
+	// Protected core dirs cannot be deleted
+	if err := svc.Delete("demo", "app/public"); err == nil {
+		t.Fatalf("expected error deleting protected dir app/public")
+	}
+
+	// Create folder, upload, list, preview, delete
+	if _, err := svc.Mkdir("demo", "app/public", "avatars"); err != nil {
+		t.Fatalf("Mkdir: %v", err)
+	}
+	entry, err := svc.SaveUpload("demo", "app/public/avatars", "hello.txt", bytes.NewBufferString("hello storage"))
+	if err != nil || entry.Path != "app/public/avatars/hello.txt" {
+		t.Fatalf("SaveUpload: entry=%+v err=%v", entry, err)
+	}
+	listRes, err := svc.List("demo", "app/public/avatars")
+	if err != nil || listRes.ItemCount != 1 {
+		t.Fatalf("List: res=%+v err=%v", listRes, err)
+	}
+	prev, err := svc.PreviewText("demo", "app/public/avatars/hello.txt")
+	if err != nil || prev.Content != "hello storage" {
+		t.Fatalf("PreviewText: prev=%+v err=%v", prev, err)
+	}
+	if err := svc.Delete("demo", "app/public/avatars/hello.txt"); err != nil {
+		t.Fatalf("Delete file: %v", err)
 	}
 }

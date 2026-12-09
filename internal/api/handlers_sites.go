@@ -25,7 +25,7 @@ func (s *Server) fetchAllSites() ([]model.Site, error) {
 		SELECT id, name, slug, domain, aliases_json, force_https, repo_url, branch, deploy_key_pub,
 		       auto_deploy, php_version, fpm_max_children, fpm_memory_limit_mb, node_build_enabled,
 		       node_build_command, run_migrations, keep_releases, current_release, maintenance_mode,
-		       maintenance_secret, scheduler_enabled, redis_db_index, status, created_at, updated_at
+		       maintenance_secret, scheduler_enabled, nightwatch_enabled, nightwatch_port, redis_db_index, status, created_at, updated_at
 		FROM sites
 		ORDER BY id ASC
 	`)
@@ -50,7 +50,7 @@ func (s *Server) fetchSiteByID(id int64) (*model.Site, error) {
 		SELECT id, name, slug, domain, aliases_json, force_https, repo_url, branch, deploy_key_pub,
 		       auto_deploy, php_version, fpm_max_children, fpm_memory_limit_mb, node_build_enabled,
 		       node_build_command, run_migrations, keep_releases, current_release, maintenance_mode,
-		       maintenance_secret, scheduler_enabled, redis_db_index, status, created_at, updated_at
+		       maintenance_secret, scheduler_enabled, nightwatch_enabled, nightwatch_port, redis_db_index, status, created_at, updated_at
 		FROM sites
 		WHERE id = ?
 	`, id)
@@ -64,13 +64,13 @@ type rowScanner interface {
 func scanSite(sc rowScanner) (*model.Site, error) {
 	var site model.Site
 	var aliasesJSON string
-	var forceHTTPS, autoDeploy, nodeEnabled, runMig, maintMode, schedEnabled int
+	var forceHTTPS, autoDeploy, nodeEnabled, runMig, maintMode, schedEnabled, nwEnabled int
 	err := sc.Scan(
 		&site.ID, &site.Name, &site.Slug, &site.Domain, &aliasesJSON, &forceHTTPS,
 		&site.RepoURL, &site.Branch, &site.DeployKeyPub, &autoDeploy, &site.PHPVersion,
 		&site.FPMMaxChildren, &site.FPMMemoryLimitMB, &nodeEnabled, &site.NodeBuildCommand,
 		&runMig, &site.KeepReleases, &site.CurrentRelease, &maintMode, &site.MaintenanceSecret,
-		&schedEnabled, &site.RedisDBIndex, &site.Status, &site.CreatedAt, &site.UpdatedAt,
+		&schedEnabled, &nwEnabled, &site.NightwatchPort, &site.RedisDBIndex, &site.Status, &site.CreatedAt, &site.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -85,6 +85,7 @@ func scanSite(sc rowScanner) (*model.Site, error) {
 	site.RunMigrations = runMig == 1
 	site.MaintenanceMode = maintMode == 1
 	site.SchedulerEnabled = schedEnabled == 1
+	site.NightwatchEnabled = nwEnabled == 1
 	return &site, nil
 }
 
@@ -404,6 +405,9 @@ func (s *Server) handleUpdateSite(w http.ResponseWriter, r *http.Request) {
 	}
 	if existing.PHPVersion != updated.PHPVersion {
 		_ = s.supSvc.ResyncForSite(r.Context(), updated.ID, updated.Slug, updated.PHPVersion)
+		if updated.NightwatchEnabled {
+			_ = s.supSvc.ConfigureNightwatch(r.Context(), updated.Slug, updated.PHPVersion, true, updated.NightwatchPort)
+		}
 		_ = s.cronSvc.Sync()
 	}
 	s.audit(r, "site.update", "site", updated.Slug, map[string]any{"domain": updated.Domain, "php_version": updated.PHPVersion})
@@ -427,6 +431,7 @@ func (s *Server) handleDeleteSite(w http.ResponseWriter, r *http.Request) {
 	}
 
 	_ = s.supSvc.DeleteAllForSite(r.Context(), site.ID, site.Slug)
+	_ = s.supSvc.ConfigureNightwatch(r.Context(), site.Slug, site.PHPVersion, false, 0)
 	_ = s.fpm.DeletePool(site.PHPVersion, site.Slug)
 	_ = s.fpm.Reload(r.Context(), site.PHPVersion)
 	_ = s.sysUser.Deprovision(r.Context(), site.Slug)

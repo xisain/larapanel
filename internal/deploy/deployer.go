@@ -272,6 +272,10 @@ func (d *Deployer) executeDeploy(site model.Site, deployID int64, logPath string
 	if _, err := os.Stat(filepath.Join(siteRoot, "current", "artisan")); err == nil {
 		_ = d.runAsSiteUser(ctx, site.Slug, filepath.Join(siteRoot, "current"), nil, emit, phpBin, "artisan", "queue:restart", "--no-interaction")
 	}
+	if site.NightwatchEnabled && !d.devMode {
+		emit("==> Restarting Laravel Nightwatch agent (Supervisor)")
+		_ = exec.CommandContext(ctx, "supervisorctl", "restart", "larapanel-nightwatch-"+site.Slug).Run()
+	}
 
 	// Step 8: Prune older releases
 	keep := site.KeepReleases

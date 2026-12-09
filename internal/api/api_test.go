@@ -28,6 +28,7 @@ func TestEndToEndDevModeAPI(t *testing.T) {
 		MasterKeyPath:   filepath.Join(tmp, "master.key"),
 		SitesDir:        filepath.Join(tmp, "sites"),
 		LogsDir:         filepath.Join(tmp, "logs"),
+		BackupsDir:      filepath.Join(tmp, "backups"),
 		CaddyAdminURL:   "http://127.0.0.1:2019",
 		CaddyConfigPath: filepath.Join(tmp, "caddy.json"),
 		PHPBaseDir:      filepath.Join(tmp, "php"),
@@ -68,11 +69,13 @@ func TestEndToEndDevModeAPI(t *testing.T) {
 		SysUser:    sysMgr,
 		Env:        services.NewEnvService(conn, cipher, sysMgr),
 		Artisan:    services.NewArtisanService(sysMgr, true),
-		Postgres:   services.NewPostgresService(conn, cipher, cfg.PostgresDSN, true),
+		Postgres:   services.NewPostgresService(conn, cipher, cfg.PostgresDSN, cfg.BackupsDir, true),
 		Redis:      services.NewRedisService(cfg.RedisAddr, "", true),
 		Supervisor: services.NewSupervisorService(conn, cfg.SupervisorDir, sysMgr, cfg.SitesDir, true),
 		Cron:       services.NewCronService(conn, cfg.CronFilePath, cfg.SitesDir, sysMgr),
 		PHP:        services.NewPHPService(conn, cfg.PHPBaseDir, true),
+		Logs:       services.NewLogService(sysMgr),
+		Storage:    services.NewStorageService(sysMgr),
 		Deployer:   deploy.NewDeployer(conn, cfg.LogsDir, sysMgr, fpmMgr, logHub, true),
 		LogHub:     logHub,
 		Monitor:    monitor.NewCollector(true),
@@ -190,7 +193,190 @@ func TestEndToEndDevModeAPI(t *testing.T) {
 		t.Fatalf("expected DB_CONNECTION=pgsql in .env, got:\n%s", envRes.Env.Content)
 	}
 
-	// 5. Verify monitor snapshot
+	// 5. Verify Artisan Web Shell (allowed command + rejected shell escape)
+	r = authedReq(http.MethodPost, "/api/sites/1/artisan", map[string]any{
+		"command": "php artisan db:seed --class=UserSeeder --force",
+	})
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("artisan shell status=%d", r.StatusCode)
+	}
+	r.Body.Close()
+
+	r = authedReq(http.MethodPost, "/api/sites/1/artisan", map[string]any{
+		"command": "php -r 'system(\"id\");'",
+	})
+	if r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for non-artisan php command, got %d", r.StatusCode)
+	}
+	r.Body.Close()
+
+	// 5b. Verify DB Backup (create, list, download, restore, delete) & DB Viewer (tables, browse, query)
+	r = authedReq(http.MethodPost, "/api/databases/1/backups", nil)
+	if r.StatusCode != http.StatusCreated {
+		t.Fatalf("create backup status=%d", r.StatusCode)
+	}
+	var bkRes struct {
+		Backup struct {
+			Filename string `json:"filename"`
+		} `json:"backup"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&bkRes)
+	r.Body.Close()
+	if bkRes.Backup.Filename == "" {
+		t.Fatalf("expected non-empty backup filename")
+	}
+
+	r = authedReq(http.MethodGet, "/api/databases/1/backups", nil)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("list backups status=%d", r.StatusCode)
+	}
+	r.Body.Close()
+
+	r = authedReq(http.MethodGet, "/api/databases/1/backups/"+bkRes.Backup.Filename, nil)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("download backup status=%d", r.StatusCode)
+	}
+	r.Body.Close()
+
+	r = authedReq(http.MethodPost, "/api/databases/1/backups/"+bkRes.Backup.Filename+"/restore", nil)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("restore backup status=%d", r.StatusCode)
+	}
+	r.Body.Close()
+
+	r = authedReq(http.MethodGet, "/api/databases/1/tables", nil)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("list tables status=%d", r.StatusCode)
+	}
+	r.Body.Close()
+
+	r = authedReq(http.MethodGet, "/api/databases/1/tables/public/users", nil)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("browse table status=%d", r.StatusCode)
+	}
+	r.Body.Close()
+
+	r = authedReq(http.MethodPost, "/api/databases/1/query", map[string]any{
+		"sql":       "SELECT 1",
+		"read_only": true,
+	})
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("query db status=%d", r.StatusCode)
+	}
+	r.Body.Close()
+
+	r = authedReq(http.MethodDelete, "/api/databases/1/backups/"+bkRes.Backup.Filename, nil)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("delete backup status=%d", r.StatusCode)
+	}
+	r.Body.Close()
+
+	// 5c. Verify built-in site Logs & Errors endpoints
+	r = authedReq(http.MethodGet, "/api/sites/1/logs", nil)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("list site logs status=%d", r.StatusCode)
+	}
+	r.Body.Close()
+
+	r = authedReq(http.MethodGet, "/api/sites/1/logs/entries?file=laravel.log&level=ERRORS", nil)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("get site log entries status=%d", r.StatusCode)
+	}
+	r.Body.Close()
+
+	// 5d. Verify Mobile API Token (create read-only token, call /api/mobile/overview, reject POST, revoke)
+	r = authedReq(http.MethodPost, "/api/tokens", map[string]any{
+		"name":  "Flutter Pixel",
+		"scope": "read",
+	})
+	if r.StatusCode != http.StatusCreated {
+		t.Fatalf("create token status=%d", r.StatusCode)
+	}
+	var tokRes struct {
+		Token struct {
+			ID int64 `json:"id"`
+		} `json:"token"`
+		PlainToken string `json:"plain_token"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&tokRes)
+	r.Body.Close()
+	if tokRes.PlainToken == "" {
+		t.Fatalf("expected non-empty plain_token")
+	}
+
+	mobileReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/mobile/overview", nil)
+	mobileReq.Header.Set("Authorization", "Bearer "+tokRes.PlainToken)
+	mr, err := client.Do(mobileReq)
+	if err != nil || mr.StatusCode != http.StatusOK {
+		t.Fatalf("mobile overview with bearer token failed: status=%v err=%v", mr.StatusCode, err)
+	}
+	mr.Body.Close()
+
+	// Read-only token must be rejected with 403 on mutating requests
+	writeReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/caddy/sync", nil)
+	writeReq.Header.Set("Authorization", "Bearer "+tokRes.PlainToken)
+	wr, err := client.Do(writeReq)
+	if err != nil || wr.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for read-only token on POST, got status=%v err=%v", wr.StatusCode, err)
+	}
+	wr.Body.Close()
+
+	r = authedReq(http.MethodDelete, "/api/tokens/1", nil)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("revoke token status=%d", r.StatusCode)
+	}
+	r.Body.Close()
+
+	// Revoked token must return 401
+	revokedReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/mobile/overview", nil)
+	revokedReq.Header.Set("Authorization", "Bearer "+tokRes.PlainToken)
+	rr, err := client.Do(revokedReq)
+	if err != nil || rr.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for revoked token, got status=%v err=%v", rr.StatusCode, err)
+	}
+	rr.Body.Close()
+
+	// 5e. Verify Storage Viewer endpoints (list, mkdir, path traversal rejected)
+	r = authedReq(http.MethodGet, "/api/sites/1/storage?path=app/public", nil)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("list storage status=%d", r.StatusCode)
+	}
+	r.Body.Close()
+
+	r = authedReq(http.MethodPost, "/api/sites/1/storage/mkdir", map[string]any{
+		"path": "app/public",
+		"name": "uploads",
+	})
+	if r.StatusCode != http.StatusCreated {
+		t.Fatalf("mkdir storage status=%d", r.StatusCode)
+	}
+	r.Body.Close()
+
+	r = authedReq(http.MethodGet, "/api/sites/1/storage?path=../../.env", nil)
+	if r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for storage path traversal, got %d", r.StatusCode)
+	}
+	r.Body.Close()
+
+	// 5f. Verify Nightwatch Agent Supervisor configuration + .env injection
+	r = authedReq(http.MethodPost, "/api/sites/1/nightwatch", map[string]any{
+		"enabled":    true,
+		"port":       2407,
+		"token":      "nw_test_secret_token",
+		"inject_env": true,
+	})
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("configure nightwatch status=%d", r.StatusCode)
+	}
+	r.Body.Close()
+
+	r = authedReq(http.MethodGet, "/api/sites/1/nightwatch", nil)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("get nightwatch status=%d", r.StatusCode)
+	}
+	r.Body.Close()
+
+	// 6. Verify monitor snapshot
 	r = authedReq(http.MethodGet, "/api/monitor/snapshot", nil)
 	if r.StatusCode != http.StatusOK {
 		t.Fatalf("monitor snapshot status=%d", r.StatusCode)

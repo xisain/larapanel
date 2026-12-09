@@ -16,6 +16,8 @@ import (
 	"larapanel/internal/sysuser"
 )
 
+const DefaultNightwatchPort = 2407
+
 const workerTemplateStr = `[program:larapanel-{{ .SiteSlug }}-{{ .Name }}]
 process_name=%(program_name)s_%(process_num)02d
 command=/usr/bin/php{{ .PHPVersion }} {{ .SitesDir }}/{{ .SiteSlug }}/current/artisan queue:work {{ .Connection }} --queue={{ .Queue }} --sleep={{ .Sleep }} --tries={{ .Tries }} --max-time={{ .MaxTime }} --timeout={{ .Timeout }} --memory={{ .MemoryLimitMB }}
@@ -32,7 +34,28 @@ stdout_logfile_backups=3
 stopwaitsecs={{ .StopWaitSecs }}
 `
 
-var workerTmpl = template.Must(template.New("supervisor_worker").Parse(workerTemplateStr))
+const nightwatchTemplateStr = `[program:larapanel-nightwatch-{{ .SiteSlug }}]
+process_name=%(program_name)s
+directory={{ .SitesDir }}/{{ .SiteSlug }}/current
+command=/usr/bin/php{{ .PHPVersion }} {{ .SitesDir }}/{{ .SiteSlug }}/current/artisan nightwatch:agent
+environment=NIGHTWATCH_INGEST_URI="127.0.0.1:{{ .Port }}"
+autostart=true
+autorestart=true
+stopasgroup=true
+killasgroup=true
+user=lp-{{ .SiteSlug }}
+numprocs=1
+redirect_stderr=true
+stdout_logfile={{ .SitesDir }}/{{ .SiteSlug }}/shared/storage/logs/nightwatch.log
+stdout_logfile_maxbytes=10MB
+stdout_logfile_backups=2
+stopwaitsecs=15
+`
+
+var (
+	workerTmpl     = template.Must(template.New("supervisor_worker").Parse(workerTemplateStr))
+	nightwatchTmpl = template.Must(template.New("supervisor_nightwatch").Parse(nightwatchTemplateStr))
+)
 
 // SupervisorService manages Laravel queue:work processes under Supervisor.
 type SupervisorService struct {
@@ -326,6 +349,111 @@ func (s *SupervisorService) TailLog(siteSlug, workerName string, maxLines int) (
 	}
 	logPath := filepath.Join(s.sysUser.SiteRoot(siteSlug), "shared", "storage", "logs", fmt.Sprintf("worker-%s.log", workerName))
 	return tailFile(logPath, maxLines)
+}
+
+func (s *SupervisorService) nightwatchConfPath(siteSlug string) string {
+	return filepath.Join(s.confDir, fmt.Sprintf("larapanel-nightwatch-%s.conf", siteSlug))
+}
+
+func nightwatchProgramName(siteSlug string) string {
+	return fmt.Sprintf("larapanel-nightwatch-%s", siteSlug)
+}
+
+// RenderNightwatchConfig renders the Supervisor INI program block for a site's Laravel Nightwatch agent.
+func (s *SupervisorService) RenderNightwatchConfig(siteSlug, phpVersion string, port int) (string, error) {
+	if err := model.ValidateSlug(siteSlug); err != nil {
+		return "", err
+	}
+	ver := model.NormalizePHPVersion(phpVersion)
+	if err := model.ValidatePHPVersion(ver); err != nil {
+		return "", err
+	}
+	if port < 1024 || port > 65535 {
+		port = 2407
+	}
+	var buf bytes.Buffer
+	err := nightwatchTmpl.Execute(&buf, map[string]any{
+		"SiteSlug":   siteSlug,
+		"PHPVersion": ver,
+		"SitesDir":   s.sites,
+		"Port":       port,
+	})
+	if err != nil {
+		return "", err
+	}
+	return buf.String(), nil
+}
+
+// ConfigureNightwatch enables/updates or disables the Supervisor program for a site's Nightwatch agent.
+func (s *SupervisorService) ConfigureNightwatch(ctx context.Context, siteSlug, phpVersion string, enabled bool, port int) error {
+	if err := model.ValidateSlug(siteSlug); err != nil {
+		return err
+	}
+	confPath := s.nightwatchConfPath(siteSlug)
+	if !enabled {
+		if !s.devMode {
+			_ = exec.CommandContext(ctx, "supervisorctl", "stop", nightwatchProgramName(siteSlug)).Run()
+		}
+		_ = os.Remove(confPath)
+		return s.reloadSupervisor(ctx)
+	}
+
+	rendered, err := s.RenderNightwatchConfig(siteSlug, phpVersion, port)
+	if err != nil {
+		return err
+	}
+	if err := model.AtomicWriteFile(confPath, []byte(rendered), 0o644); err != nil {
+		return fmt.Errorf("write nightwatch supervisor conf: %w", err)
+	}
+	return s.reloadSupervisor(ctx)
+}
+
+// ControlNightwatch runs start, stop, or restart on a site's Nightwatch Supervisor program.
+func (s *SupervisorService) ControlNightwatch(ctx context.Context, siteSlug, action string) error {
+	if err := model.ValidateSlug(siteSlug); err != nil {
+		return err
+	}
+	switch action {
+	case "start", "stop", "restart":
+	default:
+		return fmt.Errorf("invalid nightwatch action %q", action)
+	}
+	if s.devMode {
+		return nil
+	}
+	cmd := exec.CommandContext(ctx, "supervisorctl", action, nightwatchProgramName(siteSlug))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("supervisorctl %s nightwatch: %w (%s)", action, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// NightwatchStatus returns the live Supervisor status for a site's Nightwatch agent.
+func (s *SupervisorService) NightwatchStatus(ctx context.Context, siteSlug string, enabled bool) string {
+	if !enabled {
+		return "DISABLED"
+	}
+	if s.devMode {
+		return "DEV_MODE"
+	}
+	raw, err := exec.CommandContext(ctx, "supervisorctl", "status", nightwatchProgramName(siteSlug)).CombinedOutput()
+	if err != nil && len(raw) == 0 {
+		return "UNKNOWN"
+	}
+	fields := strings.Fields(string(raw))
+	if len(fields) >= 2 {
+		return fields[1]
+	}
+	return "UNKNOWN"
+}
+
+// TailNightwatchLog returns the last maxLines lines of shared/storage/logs/nightwatch.log.
+func (s *SupervisorService) TailNightwatchLog(siteSlug string, maxLines int) (string, error) {
+	if err := model.ValidateSlug(siteSlug); err != nil {
+		return "", err
+	}
+	p := filepath.Join(s.sysUser.SiteRoot(siteSlug), "shared", "storage", "logs", "nightwatch.log")
+	return tailFile(p, maxLines)
 }
 
 func (s *SupervisorService) reloadSupervisor(ctx context.Context) error {

@@ -49,6 +49,8 @@ type Server struct {
 	supSvc     *services.SupervisorService
 	cronSvc    *services.CronService
 	phpSvc     *services.PHPService
+	logSvc     *services.LogService
+	storageSvc *services.StorageService
 	deployer   *deploy.Deployer
 	logHub     *deploy.LogHub
 	monitor    *monitor.Collector
@@ -72,6 +74,8 @@ type Deps struct {
 	Supervisor *services.SupervisorService
 	Cron       *services.CronService
 	PHP        *services.PHPService
+	Logs       *services.LogService
+	Storage    *services.StorageService
 	Deployer   *deploy.Deployer
 	LogHub     *deploy.LogHub
 	Monitor    *monitor.Collector
@@ -96,6 +100,8 @@ func NewServer(d Deps) *Server {
 		supSvc:     d.Supervisor,
 		cronSvc:    d.Cron,
 		phpSvc:     d.PHP,
+		logSvc:     d.Logs,
+		storageSvc: d.Storage,
 		deployer:   d.Deployer,
 		logHub:     d.LogHub,
 		monitor:    d.Monitor,
@@ -180,18 +186,48 @@ func (s *Server) Router() http.Handler {
 			priv.Get("/sites/{id}/workers/{workerId}/log", s.handleWorkerLog)
 			priv.Post("/sites/{id}/scheduler", s.handleToggleScheduler)
 			priv.Get("/sites/{id}/scheduler/log", s.handleSchedulerLog)
+			priv.Get("/sites/{id}/nightwatch", s.handleGetNightwatch)
+			priv.Post("/sites/{id}/nightwatch", s.handleConfigureNightwatch)
+			priv.Post("/sites/{id}/nightwatch/{action}", s.handleControlNightwatch)
+			priv.Get("/sites/{id}/nightwatch/log", s.handleNightwatchLog)
+
+			// Built-in Site Logs & Error Viewer
+			priv.Get("/sites/{id}/logs", s.handleListSiteLogs)
+			priv.Get("/sites/{id}/logs/entries", s.handleGetSiteLogEntries)
+			priv.Get("/sites/{id}/logs/download", s.handleDownloadSiteLog)
+			priv.Post("/sites/{id}/logs/clear", s.handleClearSiteLog)
+
+			// Built-in Per-Site Storage Viewer
+			priv.Get("/sites/{id}/storage", s.handleListStorage)
+			priv.Get("/sites/{id}/storage/preview", s.handlePreviewStorageFile)
+			priv.Get("/sites/{id}/storage/file", s.handleServeStorageFile)
+			priv.Post("/sites/{id}/storage/upload", s.handleUploadStorageFile)
+			priv.Post("/sites/{id}/storage/mkdir", s.handleMkdirStorage)
+			priv.Delete("/sites/{id}/storage", s.handleDeleteStorage)
 
 			// PostgreSQL & Redis
 			priv.Get("/databases", s.handleListDatabases)
 			priv.Post("/databases", s.handleCreateDatabase)
 			priv.Delete("/databases/{dbId}", s.handleDeleteDatabase)
 			priv.Post("/databases/{dbId}/inject-env", s.handleInjectDatabaseEnv)
+			priv.Get("/databases/{dbId}/backups", s.handleListBackups)
+			priv.Post("/databases/{dbId}/backups", s.handleCreateBackup)
+			priv.Get("/databases/{dbId}/backups/{filename}", s.handleDownloadBackup)
+			priv.Post("/databases/{dbId}/backups/{filename}/restore", s.handleRestoreBackup)
+			priv.Delete("/databases/{dbId}/backups/{filename}", s.handleDeleteBackup)
+			priv.Get("/databases/{dbId}/tables", s.handleListTables)
+			priv.Get("/databases/{dbId}/tables/{schema}/{table}", s.handleBrowseTable)
+			priv.Post("/databases/{dbId}/query", s.handleQueryDatabase)
 
 			priv.Get("/redis/stats", s.handleRedisStats)
 			priv.Post("/redis/flush/{dbIndex}", s.handleRedisFlush)
 			priv.Post("/redis/inject-env", s.handleInjectRedisEnv)
 
-			// Settings, PHP Runtimes, Caddy Sync & Audit Log
+			// Settings, PHP Runtimes, API Tokens, Mobile Overview, Caddy Sync & Audit Log
+			priv.Get("/mobile/overview", s.handleMobileOverview)
+			priv.Get("/tokens", s.handleListAPITokens)
+			priv.Post("/tokens", s.handleCreateAPIToken)
+			priv.Delete("/tokens/{tokenId}", s.handleDeleteAPIToken)
 			priv.Get("/php/versions", s.handleListPHPVersions)
 			priv.Post("/php/{version}/install", s.handleInstallPHPVersion)
 			priv.Post("/php/{version}/restart", s.handleRestartPHPFPM)
@@ -228,7 +264,21 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			}
 		}
 
-		// 2. Check optional Cloudflare Access JWT assertion header
+		// 2. Check Personal API Bearer token (for Flutter / mobile / external monitors)
+		if authHdr := r.Header.Get("Authorization"); strings.HasPrefix(authHdr, "Bearer ") {
+			rawToken := strings.TrimSpace(strings.TrimPrefix(authHdr, "Bearer "))
+			if user, scope, err := s.authSvc.ValidateAPIToken(rawToken); err == nil {
+				if scope == "read" && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+					writeError(w, http.StatusForbidden, "api token scope is read-only")
+					return
+				}
+				ctx := context.WithValue(r.Context(), ctxUserKey, user)
+				next.ServeHTTP(w, r.WithContext(ctx))
+				return
+			}
+		}
+
+		// 3. Check optional Cloudflare Access JWT assertion header
 		if s.cfVerifier.Enabled() {
 			if jwtToken := r.Header.Get("Cf-Access-Jwt-Assertion"); jwtToken != "" {
 				if email, err := s.cfVerifier.Verify(r.Context(), jwtToken); err == nil {

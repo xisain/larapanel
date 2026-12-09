@@ -70,6 +70,8 @@ type Site struct {
 	MaintenanceMode   bool      `json:"maintenance_mode"`
 	MaintenanceSecret string    `json:"maintenance_secret,omitempty"`
 	SchedulerEnabled  bool      `json:"scheduler_enabled"`
+	NightwatchEnabled bool      `json:"nightwatch_enabled"`
+	NightwatchPort    int       `json:"nightwatch_port"`
 	RedisDBIndex      int       `json:"redis_db_index"`
 	Status            string    `json:"status"`
 	CreatedAt         time.Time `json:"created_at"`
@@ -113,6 +115,21 @@ type QueueWorker struct {
 	RuntimeStatus string    `json:"runtime_status,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// NightwatchAgent defines a Supervisor-managed Laravel nightwatch:agent daemon per site.
+type NightwatchAgent struct {
+	SiteID        int64     `json:"site_id"`
+	Enabled       bool      `json:"enabled"`
+	ListenPort    int       `json:"listen_port"`
+	StopWaitSecs  int       `json:"stopwaitsecs"`
+	RuntimeStatus string    `json:"runtime_status,omitempty"`
+	HasToken      bool      `json:"has_token"`
+	TokenPreview  string    `json:"token_preview,omitempty"`
+	EnvIngestURI  string    `json:"env_ingest_uri,omitempty"`
+	EnvInSync     bool      `json:"env_in_sync"`
+	ProgramName   string    `json:"program_name"`
+	UpdatedAt     time.Time `json:"updated_at,omitempty"`
 }
 
 // DatabaseRecord represents a managed PostgreSQL database & owning role.

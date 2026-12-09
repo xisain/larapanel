@@ -3,7 +3,12 @@ package api
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
+	"os"
+	"strconv"
+
+	"github.com/go-chi/chi/v5"
 )
 
 func (s *Server) handleListDatabases(w http.ResponseWriter, r *http.Request) {
@@ -133,4 +138,165 @@ func (s *Server) handleInjectDatabaseEnv(w http.ResponseWriter, r *http.Request)
 	}
 	s.audit(r, "db.inject_env", "site", site.Slug, map[string]any{"db_name": dbName})
 	writeJSON(w, http.StatusOK, map[string]any{"env": envState})
+}
+
+func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request) {
+	dbID, err := parseIDParam(r, "dbId")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid database id")
+		return
+	}
+	backups, err := s.pgSvc.ListBackups(dbID)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "database not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"backups": backups})
+}
+
+func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request) {
+	dbID, err := parseIDParam(r, "dbId")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid database id")
+		return
+	}
+	info, err := s.pgSvc.CreateBackup(r.Context(), dbID)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "database not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.audit(r, "db.backup.create", "database", info.Filename, map[string]any{"db_id": dbID, "size_bytes": info.SizeBytes})
+	writeJSON(w, http.StatusCreated, map[string]any{"backup": info})
+}
+
+func (s *Server) handleDownloadBackup(w http.ResponseWriter, r *http.Request) {
+	dbID, err := parseIDParam(r, "dbId")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid database id")
+		return
+	}
+	filename := chi.URLParam(r, "filename")
+	p, err := s.pgSvc.BackupFilePath(dbID, filename)
+	if err != nil {
+		if os.IsNotExist(err) || errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "backup not found")
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/gzip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+	http.ServeFile(w, r, p)
+}
+
+func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
+	dbID, err := parseIDParam(r, "dbId")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid database id")
+		return
+	}
+	filename := chi.URLParam(r, "filename")
+	if err := s.pgSvc.RestoreBackup(r.Context(), dbID, filename); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.audit(r, "db.backup.restore", "database", filename, map[string]any{"db_id": dbID})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleDeleteBackup(w http.ResponseWriter, r *http.Request) {
+	dbID, err := parseIDParam(r, "dbId")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid database id")
+		return
+	}
+	filename := chi.URLParam(r, "filename")
+	if err := s.pgSvc.DeleteBackup(dbID, filename); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.audit(r, "db.backup.delete", "database", filename, map[string]any{"db_id": dbID})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleListTables(w http.ResponseWriter, r *http.Request) {
+	dbID, err := parseIDParam(r, "dbId")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid database id")
+		return
+	}
+	tables, err := s.pgSvc.ListTables(r.Context(), dbID)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "database not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tables": tables})
+}
+
+func (s *Server) handleBrowseTable(w http.ResponseWriter, r *http.Request) {
+	dbID, err := parseIDParam(r, "dbId")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid database id")
+		return
+	}
+	schema := chi.URLParam(r, "schema")
+	table := chi.URLParam(r, "table")
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+
+	res, err := s.pgSvc.BrowseTable(r.Context(), dbID, schema, table, limit, offset)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "database not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"result": res})
+}
+
+func (s *Server) handleQueryDatabase(w http.ResponseWriter, r *http.Request) {
+	dbID, err := parseIDParam(r, "dbId")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid database id")
+		return
+	}
+	var req struct {
+		SQL      string `json:"sql"`
+		ReadOnly *bool  `json:"read_only"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	readOnly := true
+	if req.ReadOnly != nil {
+		readOnly = *req.ReadOnly
+	}
+
+	res, err := s.pgSvc.RunQuery(r.Context(), dbID, req.SQL, readOnly)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "database not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.audit(r, "db.query", "database", strconv.FormatInt(dbID, 10), map[string]any{"read_only": readOnly, "rows": res.RowCount})
+	writeJSON(w, http.StatusOK, map[string]any{"result": res})
 }

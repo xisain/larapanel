@@ -30,7 +30,7 @@ export const App: React.FC = () => {
 
   if (!status) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-950 text-xs text-slate-400">
+      <div className="min-h-screen flex items-center justify-center text-xs font-extrabold uppercase tracking-wider text-black">
         Loading LaraPanel...
       </div>
     )

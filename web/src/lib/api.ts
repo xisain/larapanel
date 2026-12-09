@@ -125,6 +125,14 @@ export interface QueueWorker {
   runtime_status?: string
 }
 
+export interface NightwatchState {
+  enabled: boolean
+  port: number
+  ingest_uri: string
+  runtime_status: string
+  has_token?: boolean
+}
+
 export interface DatabaseRecord {
   id: number
   site_id: number | null
@@ -144,6 +152,46 @@ export interface PostgresStats {
   max_connections: number
   total_size_bytes: number
   error?: string
+}
+
+export interface BackupInfo {
+  filename: string
+  size_bytes: number
+  created_at: string
+}
+
+export interface PGTableInfo {
+  schema: string
+  name: string
+  est_rows: number
+  total_bytes: number
+}
+
+export interface PGColumnInfo {
+  name: string
+  data_type: string
+  is_nullable: boolean
+  default_val?: string
+}
+
+export interface PGTableRows {
+  schema: string
+  table: string
+  columns: PGColumnInfo[]
+  rows: unknown[][]
+  total_rows: number
+  limit: number
+  offset: number
+  duration_ms: number
+}
+
+export interface PGQueryResult {
+  columns: string[]
+  rows: unknown[][]
+  row_count: number
+  truncated: boolean
+  command_tag: string
+  duration_ms: number
 }
 
 export interface RedisKeyspaceEntry {
@@ -171,6 +219,63 @@ export interface PHPVersionInfo {
   fpm_active: boolean
   fpm_state: string
   sites_count: number
+}
+
+export interface LogFileInfo {
+  name: string
+  size_bytes: number
+  modified_at: string
+}
+
+export interface LogEntry {
+  timestamp: string
+  environment?: string
+  level: string
+  message: string
+  file?: string
+  line?: number
+  stack_trace?: string
+}
+
+export interface LogQueryResponse {
+  file: string
+  size_bytes: number
+  truncated: boolean
+  level_counts: Record<string, number>
+  entries: LogEntry[]
+}
+
+export interface StorageEntry {
+  name: string
+  path: string
+  is_dir: boolean
+  size_bytes: number
+  modified_at: string
+  mime_type?: string
+  preview_kind?: 'image' | 'text' | 'pdf' | ''
+}
+
+export interface StorageListResult {
+  path: string
+  entries: StorageEntry[]
+  item_count: number
+}
+
+export interface StoragePreview {
+  path: string
+  name: string
+  size_bytes: number
+  truncated: boolean
+  content: string
+}
+
+export interface APIToken {
+  id: number
+  name: string
+  token_prefix: string
+  scope: 'read' | 'full'
+  last_used_at?: string
+  created_at: string
 }
 
 export interface AuditLog {

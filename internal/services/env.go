@@ -333,6 +333,48 @@ func UpsertKeys(content string, updates map[string]string) string {
 	return out
 }
 
+// ParseEnvKeys extracts KEY=VALUE pairs from a .env string, stripping optional surrounding quotes.
+func ParseEnvKeys(content string) map[string]string {
+	out := make(map[string]string)
+	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		eq := strings.IndexByte(trimmed, '=')
+		if eq <= 0 {
+			continue
+		}
+		key := strings.TrimSpace(strings.TrimPrefix(trimmed[:eq], "export "))
+		val := strings.TrimSpace(trimmed[eq+1:])
+		if len(val) >= 2 {
+			if (val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'') {
+				unq := val[1 : len(val)-1]
+				if val[0] == '"' {
+					unq = strings.ReplaceAll(unq, `\"`, `"`)
+					unq = strings.ReplaceAll(unq, `\\`, `\`)
+				}
+				val = unq
+			}
+		}
+		out[key] = val
+	}
+	return out
+}
+
+// MaskSecret returns a short non-reversible preview of a secret token (e.g. "nw_l••••9a1f").
+func MaskSecret(val string) string {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return ""
+	}
+	if len(val) <= 8 {
+		return "••••••••"
+	}
+	return val[:4] + "••••" + val[len(val)-4:]
+}
+
 func formatEnvValue(val string) string {
 	if val == "" {
 		return ""

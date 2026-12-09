@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+
+	"larapanel/internal/services"
 )
 
 func (s *Server) handleGetEnv(w http.ResponseWriter, r *http.Request) {
@@ -132,14 +134,28 @@ func (s *Server) handleRunArtisan(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Action string `json:"action"`
+		Action  string `json:"action"`
+		Command string `json:"command"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON payload")
 		return
 	}
 
-	res, err := s.artisan.Run(r.Context(), site.Slug, site.PHPVersion, req.Action)
+	var (
+		res       *services.ArtisanResult
+		auditName string
+		auditMeta map[string]any
+	)
+	if req.Command != "" && req.Action == "" {
+		res, err = s.artisan.RunCustom(r.Context(), site.Slug, site.PHPVersion, req.Command)
+		auditName = "artisan.shell"
+		auditMeta = map[string]any{"command": req.Command}
+	} else {
+		res, err = s.artisan.Run(r.Context(), site.Slug, site.PHPVersion, req.Action)
+		auditName = "artisan." + req.Action
+		auditMeta = map[string]any{}
+	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -154,6 +170,7 @@ func (s *Server) handleRunArtisan(w http.ResponseWriter, r *http.Request) {
 			m, res.MaintenanceSecret, site.ID,
 		)
 	}
-	s.audit(r, "artisan."+req.Action, "site", site.Slug, map[string]any{"exit_code": res.ExitCode})
+	auditMeta["exit_code"] = res.ExitCode
+	s.audit(r, auditName, "site", site.Slug, auditMeta)
 	writeJSON(w, http.StatusOK, map[string]any{"result": res})
 }

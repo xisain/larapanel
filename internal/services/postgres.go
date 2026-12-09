@@ -36,19 +36,24 @@ type PostgresStats struct {
 
 // PostgresService manages PostgreSQL 16 databases & roles for Laravel apps.
 type PostgresService struct {
-	db      *sql.DB
-	cipher  *crypto.Cipher
-	dsn     string
-	devMode bool
+	db         *sql.DB
+	cipher     *crypto.Cipher
+	dsn        string
+	backupsDir string
+	devMode    bool
 }
 
 // NewPostgresService constructs a PostgresService.
-func NewPostgresService(db *sql.DB, cipher *crypto.Cipher, dsn string, devMode bool) *PostgresService {
+func NewPostgresService(db *sql.DB, cipher *crypto.Cipher, dsn, backupsDir string, devMode bool) *PostgresService {
+	if strings.TrimSpace(backupsDir) == "" {
+		backupsDir = "/var/lib/larapanel/backups"
+	}
 	return &PostgresService{
-		db:      db,
-		cipher:  cipher,
-		dsn:     dsn,
-		devMode: devMode,
+		db:         db,
+		cipher:     cipher,
+		dsn:        dsn,
+		backupsDir: backupsDir,
+		devMode:    devMode,
 	}
 }
 
