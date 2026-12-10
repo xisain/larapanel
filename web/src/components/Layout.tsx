@@ -38,7 +38,7 @@ export const Layout: React.FC<LayoutProps> = ({
       },
     },
     {
-      label: 'PostgreSQL & Redis',
+      label: 'Databases & Redis',
       active: route.name === 'databases',
       icon: <Database className="h-4 w-4 shrink-0" />,
       onClick: () => {

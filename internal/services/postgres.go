@@ -96,10 +96,10 @@ func (s *PostgresService) Stats(ctx context.Context) PostgresStats {
 	return stats
 }
 
-// List returns all managed PostgreSQL database records from SQLite (augmented with live sizes if available).
+// List returns all managed PostgreSQL & MariaDB database records from SQLite (augmented with live PG sizes).
 func (s *PostgresService) List(ctx context.Context) ([]model.DatabaseRecord, error) {
 	rows, err := s.db.Query(`
-		SELECT d.id, d.site_id, COALESCE(s.name, ''), d.db_name, d.db_user, d.encoding, d.extensions_json, d.created_at
+		SELECT d.id, d.site_id, COALESCE(s.name, ''), COALESCE(d.engine, 'postgres'), d.db_name, d.db_user, d.encoding, d.extensions_json, d.created_at
 		FROM databases d
 		LEFT JOIN sites s ON s.id = d.site_id
 		ORDER BY d.created_at DESC
@@ -131,7 +131,7 @@ func (s *PostgresService) List(ctx context.Context) ([]model.DatabaseRecord, err
 		var r model.DatabaseRecord
 		var siteID sql.NullInt64
 		var extJSON string
-		if err := rows.Scan(&r.ID, &siteID, &r.SiteName, &r.DBName, &r.DBUser, &r.Encoding, &extJSON, &r.CreatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &siteID, &r.SiteName, &r.Engine, &r.DBName, &r.DBUser, &r.Encoding, &extJSON, &r.CreatedAt); err != nil {
 			return nil, err
 		}
 		if siteID.Valid {
@@ -142,10 +142,24 @@ func (s *PostgresService) List(ctx context.Context) ([]model.DatabaseRecord, err
 		if r.Extensions == nil {
 			r.Extensions = []string{}
 		}
-		r.SizeBytes = sizes[r.DBName]
+		if r.Engine == "postgres" {
+			r.SizeBytes = sizes[r.DBName]
+		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// LookupEngine returns the engine ("postgres" or "mariadb") for a managed database row.
+func (s *PostgresService) LookupEngine(dbID int64) (string, error) {
+	var eng string
+	if err := s.db.QueryRow(`SELECT COALESCE(engine, 'postgres') FROM databases WHERE id = ?`, dbID).Scan(&eng); err != nil {
+		return "", err
+	}
+	if eng == "" {
+		eng = "postgres"
+	}
+	return eng, nil
 }
 
 // Create provisions a PostgreSQL role and database (with role as OWNER), optionally enabling extensions.

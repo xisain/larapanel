@@ -70,6 +70,7 @@ func TestEndToEndDevModeAPI(t *testing.T) {
 		Env:        services.NewEnvService(conn, cipher, sysMgr),
 		Artisan:    services.NewArtisanService(sysMgr, true),
 		Postgres:   services.NewPostgresService(conn, cipher, cfg.PostgresDSN, cfg.BackupsDir, true),
+		MariaDB:    services.NewMariaDBService(conn, cipher, "larapanel@tcp(127.0.0.1:3306)/", cfg.BackupsDir, true),
 		Redis:      services.NewRedisService(cfg.RedisAddr, "", true),
 		Supervisor: services.NewSupervisorService(conn, cfg.SupervisorDir, sysMgr, cfg.SitesDir, true),
 		Cron:       services.NewCronService(conn, cfg.CronFilePath, cfg.SitesDir, sysMgr),
@@ -373,6 +374,40 @@ func TestEndToEndDevModeAPI(t *testing.T) {
 	r = authedReq(http.MethodGet, "/api/sites/1/nightwatch", nil)
 	if r.StatusCode != http.StatusOK {
 		t.Fatalf("get nightwatch status=%d", r.StatusCode)
+	}
+	r.Body.Close()
+
+	// 5g. Verify MariaDB database create, tables, browse, backup, delete
+	r = authedReq(http.MethodPost, "/api/databases", map[string]any{
+		"engine":     "mariadb",
+		"db_name":    "snipeit_prod",
+		"site_id":    createRes.Site.ID,
+		"inject_env": false,
+	})
+	if r.StatusCode != http.StatusCreated {
+		t.Fatalf("create mariadb status=%d", r.StatusCode)
+	}
+	var mariaCreate struct {
+		Database struct {
+			ID     int64  `json:"id"`
+			Engine string `json:"engine"`
+		} `json:"database"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&mariaCreate)
+	r.Body.Close()
+	if mariaCreate.Database.Engine != "mariadb" {
+		t.Fatalf("expected engine=mariadb, got %q", mariaCreate.Database.Engine)
+	}
+
+	r = authedReq(http.MethodGet, "/api/databases/2/tables", nil)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("mariadb list tables status=%d", r.StatusCode)
+	}
+	r.Body.Close()
+
+	r = authedReq(http.MethodPost, "/api/databases/2/backups", nil)
+	if r.StatusCode != http.StatusCreated {
+		t.Fatalf("mariadb create backup status=%d", r.StatusCode)
 	}
 	r.Body.Close()
 

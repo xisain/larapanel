@@ -45,6 +45,7 @@ type Server struct {
 	envSvc     *services.EnvService
 	artisan    *services.ArtisanService
 	pgSvc      *services.PostgresService
+	mariaSvc   *services.MariaDBService
 	redisSvc   *services.RedisService
 	supSvc     *services.SupervisorService
 	cronSvc    *services.CronService
@@ -70,6 +71,7 @@ type Deps struct {
 	Env        *services.EnvService
 	Artisan    *services.ArtisanService
 	Postgres   *services.PostgresService
+	MariaDB    *services.MariaDBService
 	Redis      *services.RedisService
 	Supervisor *services.SupervisorService
 	Cron       *services.CronService
@@ -96,6 +98,7 @@ func NewServer(d Deps) *Server {
 		envSvc:     d.Env,
 		artisan:    d.Artisan,
 		pgSvc:      d.Postgres,
+		mariaSvc:   d.MariaDB,
 		redisSvc:   d.Redis,
 		supSvc:     d.Supervisor,
 		cronSvc:    d.Cron,

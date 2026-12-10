@@ -137,6 +137,7 @@ export interface DatabaseRecord {
   id: number
   site_id: number | null
   site_name?: string
+  engine: 'postgres' | 'mariadb'
   db_name: string
   db_user: string
   encoding: string

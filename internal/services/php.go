@@ -176,6 +176,7 @@ func (s *PHPService) InstallVersion(ctx context.Context, version string) error {
 		fmt.Sprintf("php%s-cli", ver),
 		fmt.Sprintf("php%s-common", ver),
 		fmt.Sprintf("php%s-pgsql", ver),
+		fmt.Sprintf("php%s-mysql", ver),
 		fmt.Sprintf("php%s-sqlite3", ver),
 		fmt.Sprintf("php%s-mbstring", ver),
 		fmt.Sprintf("php%s-xml", ver),

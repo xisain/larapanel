@@ -7,6 +7,10 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
+
+	"larapanel/internal/model"
+	"larapanel/internal/services"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -17,24 +21,41 @@ func (s *Server) handleListDatabases(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	stats := s.pgSvc.Stats(r.Context())
+	if s.mariaSvc != nil {
+		s.mariaSvc.FillSizes(r.Context(), dbs)
+	}
+	pgStats := s.pgSvc.Stats(r.Context())
+	var mariaStats services.MariaDBStats
+	if s.mariaSvc != nil {
+		mariaStats = s.mariaSvc.Stats(r.Context())
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"databases": dbs,
-		"stats":     stats,
+		"databases":     dbs,
+		"stats":         pgStats,
+		"mariadb_stats": mariaStats,
 	})
 }
 
 func (s *Server) handleCreateDatabase(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		DBName      string   `json:"db_name"`
-		DBUser      string   `json:"db_user"`
-		Password    string   `json:"password"`
-		SiteID      *int64   `json:"site_id"`
-		InjectEnv   bool     `json:"inject_env"`
-		Extensions  []string `json:"extensions"`
+		Engine     string   `json:"engine"` // "postgres" (default) | "mariadb"
+		DBName     string   `json:"db_name"`
+		DBUser     string   `json:"db_user"`
+		Password   string   `json:"password"`
+		SiteID     *int64   `json:"site_id"`
+		InjectEnv  bool     `json:"inject_env"`
+		Extensions []string `json:"extensions"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	engine := strings.ToLower(strings.TrimSpace(req.Engine))
+	if engine == "" {
+		engine = "postgres"
+	}
+	if engine != "postgres" && engine != "mariadb" {
+		writeError(w, http.StatusBadRequest, "engine must be 'postgres' or 'mariadb'")
 		return
 	}
 
@@ -48,7 +69,27 @@ func (s *Server) handleCreateDatabase(w http.ResponseWriter, r *http.Request) {
 		targetSiteSlug = site.Slug
 	}
 
-	rec, password, err := s.pgSvc.Create(r.Context(), req.DBName, req.DBUser, req.Password, req.SiteID, req.Extensions)
+	var (
+		rec      *model.DatabaseRecord
+		password string
+		err      error
+		envVars  map[string]string
+	)
+	if engine == "mariadb" {
+		if s.mariaSvc == nil {
+			writeError(w, http.StatusServiceUnavailable, "MariaDB service not configured")
+			return
+		}
+		rec, password, err = s.mariaSvc.Create(r.Context(), req.DBName, req.DBUser, req.Password, req.SiteID)
+		if err == nil {
+			envVars = s.mariaSvc.EnvVars(rec.DBName, rec.DBUser, password)
+		}
+	} else {
+		rec, password, err = s.pgSvc.Create(r.Context(), req.DBName, req.DBUser, req.Password, req.SiteID, req.Extensions)
+		if err == nil {
+			envVars = s.pgSvc.EnvVars(rec.DBName, rec.DBUser, password)
+		}
+	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -60,12 +101,12 @@ func (s *Server) handleCreateDatabase(w http.ResponseWriter, r *http.Request) {
 		if u := currentUser(r); u != nil {
 			uidPtr = &u.ID
 		}
-		if _, err := s.envSvc.InjectKeys(*req.SiteID, targetSiteSlug, s.pgSvc.EnvVars(rec.DBName, rec.DBUser, password), uidPtr); err == nil {
+		if _, err := s.envSvc.InjectKeys(*req.SiteID, targetSiteSlug, envVars, uidPtr); err == nil {
 			envInjected = true
 		}
 	}
 
-	s.audit(r, "db.create", "database", rec.DBName, map[string]any{"user": rec.DBUser, "env_injected": envInjected})
+	s.audit(r, "db.create", "database", rec.DBName, map[string]any{"engine": engine, "user": rec.DBUser, "env_injected": envInjected})
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"database":     rec,
 		"password":     password,
@@ -79,15 +120,26 @@ func (s *Server) handleDeleteDatabase(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid database id")
 		return
 	}
-	if err := s.pgSvc.Delete(r.Context(), dbID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			writeError(w, http.StatusNotFound, "database not found")
-			return
-		}
+	engine, err := s.pgSvc.LookupEngine(dbID)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "database not found")
+		return
+	}
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.audit(r, "db.delete", "database", "", map[string]any{"id": dbID})
+
+	if engine == "mariadb" && s.mariaSvc != nil {
+		err = s.mariaSvc.Delete(r.Context(), dbID)
+	} else {
+		err = s.pgSvc.Delete(r.Context(), dbID)
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.audit(r, "db.delete", "database", "", map[string]any{"id": dbID, "engine": engine})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -102,11 +154,17 @@ func (s *Server) handleInjectDatabaseEnv(w http.ResponseWriter, r *http.Request)
 	}
 	_ = decodeJSON(r, &req)
 
-	dbName, dbUser, pass, linkedSiteID, err := s.pgSvc.Credentials(dbID)
+	engine, err := s.pgSvc.LookupEngine(dbID)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "database not found")
 		return
 	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	dbName, dbUser, pass, linkedSiteID, err := s.pgSvc.Credentials(dbID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -127,16 +185,21 @@ func (s *Server) handleInjectDatabaseEnv(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	envVars := s.pgSvc.EnvVars(dbName, dbUser, pass)
+	if engine == "mariadb" && s.mariaSvc != nil {
+		envVars = s.mariaSvc.EnvVars(dbName, dbUser, pass)
+	}
+
 	var uidPtr *int64
 	if u := currentUser(r); u != nil {
 		uidPtr = &u.ID
 	}
-	envState, err := s.envSvc.InjectKeys(site.ID, site.Slug, s.pgSvc.EnvVars(dbName, dbUser, pass), uidPtr)
+	envState, err := s.envSvc.InjectKeys(site.ID, site.Slug, envVars, uidPtr)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.audit(r, "db.inject_env", "site", site.Slug, map[string]any{"db_name": dbName})
+	s.audit(r, "db.inject_env", "site", site.Slug, map[string]any{"db_name": dbName, "engine": engine})
 	writeJSON(w, http.StatusOK, map[string]any{"env": envState})
 }
 
@@ -146,10 +209,20 @@ func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid database id")
 		return
 	}
-	backups, err := s.pgSvc.ListBackups(dbID)
+	engine, err := s.pgSvc.LookupEngine(dbID)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "database not found")
 		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var backups []services.BackupInfo
+	if engine == "mariadb" && s.mariaSvc != nil {
+		backups, err = s.mariaSvc.ListBackups(dbID)
+	} else {
+		backups, err = s.pgSvc.ListBackups(dbID)
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -164,7 +237,7 @@ func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid database id")
 		return
 	}
-	info, err := s.pgSvc.CreateBackup(r.Context(), dbID)
+	engine, err := s.pgSvc.LookupEngine(dbID)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "database not found")
 		return
@@ -173,7 +246,17 @@ func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.audit(r, "db.backup.create", "database", info.Filename, map[string]any{"db_id": dbID, "size_bytes": info.SizeBytes})
+	var info *services.BackupInfo
+	if engine == "mariadb" && s.mariaSvc != nil {
+		info, err = s.mariaSvc.CreateBackup(r.Context(), dbID)
+	} else {
+		info, err = s.pgSvc.CreateBackup(r.Context(), dbID)
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.audit(r, "db.backup.create", "database", info.Filename, map[string]any{"db_id": dbID, "engine": engine, "size_bytes": info.SizeBytes})
 	writeJSON(w, http.StatusCreated, map[string]any{"backup": info})
 }
 
@@ -184,7 +267,17 @@ func (s *Server) handleDownloadBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filename := chi.URLParam(r, "filename")
-	p, err := s.pgSvc.BackupFilePath(dbID, filename)
+	engine, err := s.pgSvc.LookupEngine(dbID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "database not found")
+		return
+	}
+	var p string
+	if engine == "mariadb" && s.mariaSvc != nil {
+		p, err = s.mariaSvc.BackupFilePath(dbID, filename)
+	} else {
+		p, err = s.pgSvc.BackupFilePath(dbID, filename)
+	}
 	if err != nil {
 		if os.IsNotExist(err) || errors.Is(err, sql.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "backup not found")
@@ -205,11 +298,21 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filename := chi.URLParam(r, "filename")
-	if err := s.pgSvc.RestoreBackup(r.Context(), dbID, filename); err != nil {
+	engine, err := s.pgSvc.LookupEngine(dbID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "database not found")
+		return
+	}
+	if engine == "mariadb" && s.mariaSvc != nil {
+		err = s.mariaSvc.RestoreBackup(r.Context(), dbID, filename)
+	} else {
+		err = s.pgSvc.RestoreBackup(r.Context(), dbID, filename)
+	}
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.audit(r, "db.backup.restore", "database", filename, map[string]any{"db_id": dbID})
+	s.audit(r, "db.backup.restore", "database", filename, map[string]any{"db_id": dbID, "engine": engine})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -220,11 +323,21 @@ func (s *Server) handleDeleteBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filename := chi.URLParam(r, "filename")
-	if err := s.pgSvc.DeleteBackup(dbID, filename); err != nil {
+	engine, err := s.pgSvc.LookupEngine(dbID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "database not found")
+		return
+	}
+	if engine == "mariadb" && s.mariaSvc != nil {
+		err = s.mariaSvc.DeleteBackup(dbID, filename)
+	} else {
+		err = s.pgSvc.DeleteBackup(dbID, filename)
+	}
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.audit(r, "db.backup.delete", "database", filename, map[string]any{"db_id": dbID})
+	s.audit(r, "db.backup.delete", "database", filename, map[string]any{"db_id": dbID, "engine": engine})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -234,10 +347,20 @@ func (s *Server) handleListTables(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid database id")
 		return
 	}
-	tables, err := s.pgSvc.ListTables(r.Context(), dbID)
+	engine, err := s.pgSvc.LookupEngine(dbID)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "database not found")
 		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var tables []services.PGTableInfo
+	if engine == "mariadb" && s.mariaSvc != nil {
+		tables, err = s.mariaSvc.ListTables(r.Context(), dbID)
+	} else {
+		tables, err = s.pgSvc.ListTables(r.Context(), dbID)
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -257,10 +380,20 @@ func (s *Server) handleBrowseTable(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
 
-	res, err := s.pgSvc.BrowseTable(r.Context(), dbID, schema, table, limit, offset)
+	engine, err := s.pgSvc.LookupEngine(dbID)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "database not found")
 		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var res *services.PGTableRows
+	if engine == "mariadb" && s.mariaSvc != nil {
+		res, err = s.mariaSvc.BrowseTable(r.Context(), dbID, schema, table, limit, offset)
+	} else {
+		res, err = s.pgSvc.BrowseTable(r.Context(), dbID, schema, table, limit, offset)
 	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -288,15 +421,25 @@ func (s *Server) handleQueryDatabase(w http.ResponseWriter, r *http.Request) {
 		readOnly = *req.ReadOnly
 	}
 
-	res, err := s.pgSvc.RunQuery(r.Context(), dbID, req.SQL, readOnly)
+	engine, err := s.pgSvc.LookupEngine(dbID)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "database not found")
 		return
 	}
 	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var res *services.PGQueryResult
+	if engine == "mariadb" && s.mariaSvc != nil {
+		res, err = s.mariaSvc.RunQuery(r.Context(), dbID, req.SQL, readOnly)
+	} else {
+		res, err = s.pgSvc.RunQuery(r.Context(), dbID, req.SQL, readOnly)
+	}
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.audit(r, "db.query", "database", strconv.FormatInt(dbID, 10), map[string]any{"read_only": readOnly, "rows": res.RowCount})
+	s.audit(r, "db.query", "database", strconv.FormatInt(dbID, 10), map[string]any{"engine": engine, "read_only": readOnly, "rows": res.RowCount})
 	writeJSON(w, http.StatusOK, map[string]any{"result": res})
 }

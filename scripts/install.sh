@@ -56,7 +56,7 @@ for PHP_VER in ${LARAPANEL_PHP_VERSIONS}; do
   echo "  -> Installing PHP ${PHP_VER}-FPM & extensions..."
   if apt-get install -y --no-install-recommends \
     "php${PHP_VER}-fpm" "php${PHP_VER}-cli" "php${PHP_VER}-common" \
-    "php${PHP_VER}-pgsql" "php${PHP_VER}-sqlite3" \
+    "php${PHP_VER}-pgsql" "php${PHP_VER}-mysql" "php${PHP_VER}-sqlite3" \
     "php${PHP_VER}-mbstring" "php${PHP_VER}-xml" "php${PHP_VER}-curl" \
     "php${PHP_VER}-zip" "php${PHP_VER}-bcmath" "php${PHP_VER}-intl" "php${PHP_VER}-gd"; then
     apt-get install -y --no-install-recommends "php${PHP_VER}-redis" || true

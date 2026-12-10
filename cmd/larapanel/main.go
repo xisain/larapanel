@@ -136,6 +136,7 @@ func buildServer(cfg *config.Config) (*api.Server, func(), error) {
 		Env:        services.NewEnvService(conn, cipher, sysUserMgr),
 		Artisan:    services.NewArtisanService(sysUserMgr, cfg.DevMode),
 		Postgres:   services.NewPostgresService(conn, cipher, cfg.PostgresDSN, cfg.BackupsDir, cfg.DevMode),
+		MariaDB:    services.NewMariaDBService(conn, cipher, cfg.MariaDBDSN, cfg.BackupsDir, cfg.DevMode),
 		Redis:      services.NewRedisService(cfg.RedisAddr, cfg.RedisPassword, cfg.DevMode),
 		Supervisor: services.NewSupervisorService(conn, cfg.SupervisorDir, sysUserMgr, cfg.SitesDir, cfg.DevMode),
 		Cron:       services.NewCronService(conn, cfg.CronFilePath, cfg.SitesDir, sysUserMgr),

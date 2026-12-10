@@ -22,6 +22,7 @@ type Config struct {
 	SupervisorDir    string
 	CronFilePath     string
 	PostgresDSN      string
+	MariaDBDSN       string
 	RedisAddr        string
 	RedisPassword    string
 	CFAccessTeam     string
@@ -48,6 +49,7 @@ func Load() *Config {
 		SupervisorDir:   envStr("LARAPANEL_SUPERVISOR_DIR", "/etc/supervisor/conf.d"),
 		CronFilePath:    envStr("LARAPANEL_CRON_PATH", "/etc/cron.d/larapanel-scheduler"),
 		PostgresDSN:     envStr("LARAPANEL_PG_DSN", "postgres://larapanel@127.0.0.1:5432/postgres?sslmode=disable"),
+		MariaDBDSN:      envStr("LARAPANEL_MARIADB_DSN", "larapanel@tcp(127.0.0.1:3306)/?parseTime=true&timeout=5s"),
 		RedisAddr:       envStr("LARAPANEL_REDIS_ADDR", "127.0.0.1:6379"),
 		RedisPassword:   os.Getenv("LARAPANEL_REDIS_PASSWORD"),
 		CFAccessTeam:    strings.TrimSpace(os.Getenv("LARAPANEL_CF_TEAM")),

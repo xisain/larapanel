@@ -68,7 +68,15 @@ func trackedServiceNames(devMode bool) []string {
 			out = append(out, "php8.3-fpm")
 		}
 	}
-	out = append(out, "postgresql", "redis-server", "supervisor")
+	out = append(out, "postgresql")
+	if !devMode {
+		if _, err := os.Stat("/usr/sbin/mariadbd"); err == nil {
+			out = append(out, "mariadb")
+		} else if _, err := os.Stat("/usr/sbin/mysqld"); err == nil {
+			out = append(out, "mariadb")
+		}
+	}
+	out = append(out, "redis-server", "supervisor")
 	return out
 }
 

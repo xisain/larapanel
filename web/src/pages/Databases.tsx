@@ -35,9 +35,11 @@ type ActiveTool =
 export const Databases: React.FC = () => {
   const [dbs, setDbs] = useState<DatabaseRecord[]>([])
   const [pgStats, setPgStats] = useState<PostgresStats | null>(null)
+  const [mariaStats, setMariaStats] = useState<PostgresStats | null>(null)
   const [redisStats, setRedisStats] = useState<RedisStats | null>(null)
   const [sites, setSites] = useState<Site[]>([])
 
+  const [engine, setEngine] = useState<'postgres' | 'mariadb'>('postgres')
   const [dbName, setDbName] = useState('')
   const [dbUser, setDbUser] = useState('')
   const [siteId, setSiteId] = useState<string>('')
@@ -68,12 +70,13 @@ export const Databases: React.FC = () => {
 
   const loadAll = async () => {
     const [dbRes, rRes, sRes] = await Promise.all([
-      apiFetch<{ databases: DatabaseRecord[]; stats: PostgresStats }>('/api/databases'),
+      apiFetch<{ databases: DatabaseRecord[]; stats: PostgresStats; mariadb_stats?: PostgresStats }>('/api/databases'),
       apiFetch<{ stats: RedisStats }>('/api/redis/stats'),
       apiFetch<{ sites: Site[] }>('/api/sites'),
     ])
     setDbs(dbRes.databases)
     setPgStats(dbRes.stats)
+    setMariaStats(dbRes.mariadb_stats ?? null)
     setRedisStats(rRes.stats)
     setSites(sRes.sites)
   }
@@ -211,16 +214,17 @@ export const Databases: React.FC = () => {
       }>('/api/databases', {
         method: 'POST',
         body: JSON.stringify({
+          engine,
           db_name: dbName,
           db_user: dbUser || undefined,
           site_id: siteId ? Number(siteId) : null,
           inject_env: injectEnv && Boolean(siteId),
-          extensions,
+          extensions: engine === 'postgres' ? extensions : [],
         }),
       })
       setCreatedPassword(res.password)
       setMsg(
-        `Created PostgreSQL database "${res.database.db_name}" (owner: ${res.database.db_user})${
+        `Created ${engine === 'mariadb' ? 'MariaDB' : 'PostgreSQL'} database "${res.database.db_name}" (user: ${res.database.db_user})${
           res.env_injected ? ' and injected credentials into .env' : ''
         }.`
       )
@@ -247,9 +251,9 @@ export const Databases: React.FC = () => {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-extrabold tracking-tight text-black">PostgreSQL 16 & Redis 7</h1>
+        <h1 className="text-2xl font-extrabold tracking-tight text-black">PostgreSQL 16, MariaDB & Redis 7</h1>
         <p className="text-xs text-neutral-600">
-          One-click database provisioning, compressed .sql.gz backups & restore, built-in DB viewer, and Redis management.
+          One-click PostgreSQL & MariaDB (Snipe-IT / MySQL) provisioning, .sql.gz backups & restore, DB viewer, and Redis management.
         </p>
       </div>
 
@@ -268,20 +272,20 @@ export const Databases: React.FC = () => {
       )}
 
       {/* Stats Row */}
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         <div className="nb-card p-4">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wider text-neutral-600">
+            <span className="text-xs font-extrabold uppercase tracking-wider text-black">
               PostgreSQL 16
             </span>
             <span className={`text-xs ${pgStats?.available ? 'text-emerald-700 font-bold' : 'text-amber-700 font-bold'}`}>
-              {pgStats?.available ? 'Connected' : pgStats?.error || 'Offline'}
+              {pgStats?.available ? 'Connected' : 'Offline'}
             </span>
           </div>
-          <div className="mt-2 flex flex-wrap gap-4 text-xs text-neutral-800">
-            <span>Version: {pgStats?.version || '--'}</span>
+          <div className="mt-2 flex flex-wrap gap-3 text-xs text-neutral-800">
+            <span>v{pgStats?.version || '--'}</span>
             <span>
-              Connections: {pgStats?.active_connections ?? 0}/{pgStats?.max_connections ?? 60}
+              Conn: {pgStats?.active_connections ?? 0}/{pgStats?.max_connections ?? 60}
             </span>
             <span>Size: {formatBytes(pgStats?.total_size_bytes ?? 0)}</span>
           </div>
@@ -289,39 +293,64 @@ export const Databases: React.FC = () => {
 
         <div className="nb-card p-4">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wider text-neutral-600">
+            <span className="text-xs font-extrabold uppercase tracking-wider text-black">
+              MariaDB (MySQL)
+            </span>
+            <span className={`text-xs ${mariaStats?.available ? 'text-emerald-700 font-bold' : 'text-amber-700 font-bold'}`}>
+              {mariaStats?.available ? 'Connected' : 'Not Installed / Offline'}
+            </span>
+          </div>
+          <div className="mt-2 flex flex-wrap gap-3 text-xs text-neutral-800">
+            <span>{mariaStats?.version || '--'}</span>
+            <span>
+              Conn: {mariaStats?.active_connections ?? 0}/{mariaStats?.max_connections ?? 60}
+            </span>
+            <span>Size: {formatBytes(mariaStats?.total_size_bytes ?? 0)}</span>
+          </div>
+        </div>
+
+        <div className="nb-card p-4">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-extrabold uppercase tracking-wider text-black">
               Redis 7
             </span>
             <span className={`text-xs ${redisStats?.available ? 'text-emerald-700 font-bold' : 'text-amber-700 font-bold'}`}>
-              {redisStats?.available ? 'Connected' : redisStats?.error || 'Offline'}
+              {redisStats?.available ? 'Connected' : 'Offline'}
             </span>
           </div>
-          <div className="mt-2 flex flex-wrap gap-4 text-xs text-neutral-800">
+          <div className="mt-2 flex flex-wrap gap-3 text-xs text-neutral-800">
             <span>Policy: {redisStats?.memory_policy || 'noeviction'}</span>
             <span>Clients: {redisStats?.connected_clients ?? 0}</span>
             <span>
-              Memory: {formatBytes(redisStats?.used_memory_bytes ?? 0)} /{' '}
-              {formatBytes(redisStats?.max_memory_bytes ?? 0)}
+              Mem: {formatBytes(redisStats?.used_memory_bytes ?? 0)} / {formatBytes(redisStats?.max_memory_bytes ?? 0)}
             </span>
           </div>
         </div>
       </div>
 
-      {/* Create PostgreSQL Database */}
+      {/* Create Database */}
       <form
         onSubmit={handleCreateDB}
         className="nb-card p-5 space-y-4"
       >
-        <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-neutral-800">
-          <Plus className="h-4 w-4 text-rose-700 font-bold" />
-          Create PostgreSQL Database & Owning Role
+        <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-black">
+          <Plus className="h-4 w-4 text-rose-700" />
+          Create Database & User (PostgreSQL / MariaDB)
         </div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+          <select
+            value={engine}
+            onChange={(e) => setEngine(e.target.value as 'postgres' | 'mariadb')}
+            className="nb-input px-3 py-2 text-xs font-bold"
+          >
+            <option value="postgres">PostgreSQL 16 (pgsql)</option>
+            <option value="mariadb">MariaDB / MySQL (Snipe-IT)</option>
+          </select>
           <input
             required
             value={dbName}
             onChange={(e) => setDbName(e.target.value.toLowerCase())}
-            placeholder="db_name (e.g. app_prod)"
+            placeholder={engine === 'mariadb' ? 'db_name (e.g. snipeit)' : 'db_name (e.g. app_prod)'}
             className="nb-input px-3 py-2 font-mono text-xs font-medium"
           />
           <input
@@ -346,17 +375,23 @@ export const Databases: React.FC = () => {
 
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-3 text-xs text-neutral-800">
-            <span className="text-neutral-600">Extensions:</span>
-            {['pg_trgm', 'uuid-ossp', 'citext', 'pgcrypto'].map((ext) => (
-              <label key={ext} className="flex items-center gap-1.5 font-mono">
-                <input
-                  type="checkbox"
-                  checked={extensions.includes(ext)}
-                  onChange={() => toggleExt(ext)}
-                />
-                {ext}
-              </label>
-            ))}
+            {engine === 'postgres' ? (
+              <>
+                <span className="text-neutral-600">PG Extensions:</span>
+                {['pg_trgm', 'uuid-ossp', 'citext', 'pgcrypto'].map((ext) => (
+                  <label key={ext} className="flex items-center gap-1.5 font-mono">
+                    <input
+                      type="checkbox"
+                      checked={extensions.includes(ext)}
+                      onChange={() => toggleExt(ext)}
+                    />
+                    {ext}
+                  </label>
+                ))}
+              </>
+            ) : (
+              <span className="text-neutral-600">Charset: utf8mb4 / utf8mb4_unicode_ci (port 3306)</span>
+            )}
             {siteId && (
               <label className="ml-2 flex items-center gap-1.5 text-emerald-800 font-bold">
                 <input
@@ -370,17 +405,17 @@ export const Databases: React.FC = () => {
           </div>
           <button
             type="submit"
-            className="rounded-lg nb-btn bg-[#FF6B6B] px-4 py-2 text-xs text-black hover:bg-[#ff5252]"
+            className="nb-btn bg-[#FF6B6B] px-4 py-2 text-xs text-black hover:bg-[#ff5252]"
           >
-            Create Database
+            Create {engine === 'mariadb' ? 'MariaDB' : 'PostgreSQL'} DB
           </button>
         </div>
       </form>
 
       {/* Database List */}
       <div className="overflow-hidden nb-card">
-        <div className="border-b-2 border-black px-4 py-3 text-xs font-semibold uppercase tracking-wider text-neutral-600">
-          Managed PostgreSQL Databases ({dbs.length})
+        <div className="border-b-2 border-black bg-[#FFE135] px-4 py-3 text-xs font-extrabold uppercase tracking-wider text-black">
+          Managed Databases ({dbs.length})
         </div>
         <div className="divide-y-2 divide-black/15">
           {dbs.length === 0 ? (
@@ -391,9 +426,16 @@ export const Databases: React.FC = () => {
                 <div className="flex items-center gap-3">
                   <Database className="h-4 w-4 text-blue-700 font-bold" />
                   <div>
-                    <div className="font-mono font-extrabold text-black">
-                      {d.db_name}{' '}
-                      <span className="font-normal text-neutral-600">owner {d.db_user}</span>
+                    <div className="flex items-center gap-2 font-mono font-extrabold text-black">
+                      <span>{d.db_name}</span>
+                      <span
+                        className={`rounded border-2 border-black px-1.5 py-0.5 text-[10px] font-extrabold uppercase text-black ${
+                          d.engine === 'mariadb' ? 'bg-[#FFE135]' : 'bg-[#7DD3FC]'
+                        }`}
+                      >
+                        {d.engine === 'mariadb' ? 'MariaDB' : 'PGSQL'}
+                      </span>
+                      <span className="font-normal text-neutral-600">user {d.db_user}</span>
                     </div>
                     <div className="text-neutral-600">
                       {d.site_name ? `Linked to ${d.site_name}` : 'Unlinked'} ·{' '}

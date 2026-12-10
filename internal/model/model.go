@@ -132,11 +132,12 @@ type NightwatchAgent struct {
 	UpdatedAt     time.Time `json:"updated_at,omitempty"`
 }
 
-// DatabaseRecord represents a managed PostgreSQL database & owning role.
+// DatabaseRecord represents a managed PostgreSQL or MariaDB database & user.
 type DatabaseRecord struct {
 	ID         int64     `json:"id"`
 	SiteID     *int64    `json:"site_id"`
 	SiteName   string    `json:"site_name,omitempty"`
+	Engine     string    `json:"engine"` // "postgres" | "mariadb"
 	DBName     string    `json:"db_name"`
 	DBUser     string    `json:"db_user"`
 	Encoding   string    `json:"encoding"`
